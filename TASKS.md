@@ -37,7 +37,7 @@ python3 -m venv ~/venv && source ~/venv/bin/activate   # venv in HOME, not /vagr
 pip install -r app/requirements-dev.txt
 cd app && pytest -v && cd ..
 ```
-
+#
 Read `app/orders_api/main.py` and answer in `NOTES.md`:
 - [ ] Which environment variables does the app read? Which ones are secrets?
 - [ ] What is the difference between `/healthz` and `/readyz`? Why does `/healthz` not touch the database?
