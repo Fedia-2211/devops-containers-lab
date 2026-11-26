@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+# check N - verifies a phase of TASKS.md. Run inside the devbox:  bash check 1
+# It tells you WHAT is wrong, never HOW to fix it. That part is yours.
+set -u   # no pipefail: "cmd | grep -q" would report false failures (SIGPIPE)
+cd "$(dirname "$0")"
+
+G=$'\e[32m'; R=$'\e[31m'; Y=$'\e[33m'; B=$'\e[1m'; N=$'\e[0m'
+fails=0; warns=0
+ok()   { echo "  ${G}PASS${N} $*"; }
+bad()  { echo "  ${R}FAIL${N} $*"; fails=$((fails+1)); }
+warn() { echo "  ${Y}WARN${N} $*"; warns=$((warns+1)); }
+step() { echo; echo "${B}$*${N}"; }
+
+http_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$1"; }
+
+finish() {
+  echo
+  if [[ $fails -eq 0 ]]; then
+    echo "${G}${B}PHASE $1 PASSED${N}  ($warns warning(s))"
+    echo "Commit your work, then answer the interview questions for this phase in NOTES.md."
+  else
+    echo "${R}${B}PHASE $1: $fails check(s) failed${N}"
+    exit 1
+  fi
+}
+
+# ---------------------------------------------------------------------------
+phase1() {
+  local IMG=orders-api:dev
+  step "Dockerfile"
+  [[ -f app/Dockerfile ]] && ok "app/Dockerfile exists" || { bad "app/Dockerfile missing"; finish 1; }
+  [[ -f app/.dockerignore ]] && ok "app/.dockerignore exists" || bad "app/.dockerignore missing (what ends up in your build context?)"
+  HADOLINT=$(command -v hadolint || echo tools/hadolint)
+  if [[ ! -x "$HADOLINT" ]]; then
+    bad "hadolint is not installed (expected /usr/local/bin/hadolint or tools/hadolint)"
+  elif "$HADOLINT" --failure-threshold warning app/Dockerfile >/tmp/hadolint.txt 2>&1; then
+    ok "hadolint: no warnings"
+  else
+    bad "hadolint found problems:"; sed 's/^/        /' /tmp/hadolint.txt
+  fi
+  grep -qiE '^FROM .*:latest|^FROM [^:]+$' app/Dockerfile \
+    && bad "a FROM line uses ':latest' or no tag (builds are not reproducible)" \
+    || ok "base images are pinned to a tag"
+  [[ $(grep -ciE '^FROM ' app/Dockerfile) -ge 2 ]] \
+    && ok "multi-stage build" || bad "single-stage build (task asks for multi-stage)"
+
+  step "Image $IMG"
+  if ! docker image inspect "$IMG" >/dev/null 2>&1; then
+    bad "image $IMG not found. Build it with that exact tag."; finish 1
+  fi
+  local size_mb user hc
+  size_mb=$(( $(docker image inspect -f '{{.Size}}' "$IMG") / 1024 / 1024 ))
+  if   (( size_mb <= 100 )); then ok "size ${size_mb} MB (excellent, <= 100)"
+  elif (( size_mb <= 200 )); then ok "size ${size_mb} MB (<= 200)"
+  else bad "size ${size_mb} MB (must be <= 200). What is in the image that the app does not need?"; fi
+  user=$(docker image inspect -f '{{.Config.User}}' "$IMG")
+  [[ -n "$user" && "$user" != "root" && "$user" != "0" && "$user" != "0:0" ]] \
+    && ok "runs as non-root user '$user'" || bad "image runs as root (Config.User='$user')"
+  hc=$(docker image inspect -f '{{if .Config.Healthcheck}}{{.Config.Healthcheck.Test}}{{end}}' "$IMG")
+  [[ -n "$hc" ]] && ok "HEALTHCHECK defined" || bad "no HEALTHCHECK in the image"
+  docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMG" | grep -qiE 'PASSWORD=.+' \
+    && bad "a password is baked into the image ENV (anyone who pulls the image can read it)" \
+    || ok "no password baked into the image"
+
+  step "Running the container"
+  docker rm -f check-api >/dev/null 2>&1
+  if ! docker run -d --name check-api -p 18000:8000 -e APP_VERSION=check -e DB_HOST=127.0.0.1 -e DB_PORT=3999 "$IMG" >/dev/null; then
+    bad "container failed to start"; finish 1
+  fi
+  local code=000
+  for _ in $(seq 1 20); do code=$(http_code localhost:18000/healthz); [[ $code == 200 ]] && break; sleep 1; done
+  [[ $code == 200 ]] && ok "/healthz on port 8000 answers 200" || bad "/healthz did not answer 200 on container port 8000 (got $code). Try: docker logs check-api"
+  curl -s localhost:18000/version | grep -q '"version":"check"' \
+    && ok "config comes from environment variables" || bad "/version does not show APP_VERSION from the environment"
+  code=$(http_code localhost:18000/readyz)
+  [[ $code == 503 ]] && ok "/readyz says 503 when the DB is unreachable (correct!)" || warn "/readyz returned $code with no DB (expected 503)"
+  local uid
+  uid=$(docker exec check-api id -u 2>/dev/null || echo "?")
+  [[ "$uid" != "0" ]] && ok "process uid inside container: $uid" || bad "process runs as uid 0"
+  docker exec check-api sh -c 'test -d /app/tests || test -d tests' 2>/dev/null \
+    && warn "tests/ folder is inside the runtime image (does production need it?)" \
+    || ok "tests are not shipped in the runtime image"
+  docker logs check-api 2>&1 | grep -q '"level"' \
+    && ok "logs go to stdout as JSON" || warn "no JSON log lines on stdout (is gunicorn hiding app logs?)"
+  for _ in $(seq 1 45); do
+    [[ $(docker inspect -f '{{.State.Health.Status}}' check-api 2>/dev/null) == healthy ]] && break; sleep 1
+  done
+  [[ $(docker inspect -f '{{.State.Health.Status}}' check-api 2>/dev/null) == healthy ]] \
+    && ok "Docker reports the container healthy" || bad "container never became 'healthy' (check your HEALTHCHECK command; is that tool in the image?)"
+  docker rm -f check-api >/dev/null 2>&1
+  finish 1
+}
+
+# ---------------------------------------------------------------------------
+phase2() {
+  step "Compose file"
+  [[ -f compose.yaml ]] && ok "compose.yaml exists" || { bad "compose.yaml missing (repo root)"; finish 2; }
+  docker compose config -q 2>/tmp/cc.txt && ok "compose.yaml is valid" || { bad "invalid compose file:"; cat /tmp/cc.txt; finish 2; }
+  for s in web api db; do
+    docker compose config --services | grep -qx "$s" && ok "service '$s' defined" || bad "service '$s' missing"
+  done
+  grep -qiE 'apppass|changeme|password123|secret123' compose.yaml \
+    && bad "a password is written in compose.yaml (it will end up in Git)" || ok "no literal password in compose.yaml"
+  if [[ -f .env ]]; then
+    if git rev-parse --git-dir >/dev/null 2>&1; then
+      git check-ignore -q .env && ok ".env is git-ignored" || bad ".env exists but is NOT git-ignored"
+    else
+      grep -qxE '/?\.env' .gitignore 2>/dev/null && ok ".env is listed in .gitignore" || bad ".env exists but is NOT in .gitignore"
+    fi
+  fi
+  docker compose config | grep -qE 'image: .*:latest' && warn "an image uses ':latest'"
+
+  step "Pulling images (up to 20 min on a slow network)"
+  if timeout 1200 docker compose pull db web >/tmp/pull.txt 2>&1; then
+    ok "images pulled"
+  else
+    bad "image pull failed or timed out (network, not your config). Last lines:"
+    tail -5 /tmp/pull.txt | sed 's/^/        /'
+    echo "        Retry: docker compose pull db web   (finished layers are kept)"
+    finish 2
+  fi
+
+  step "Starting the stack (docker compose up -d --wait, up to 3 min)"
+  if ! timeout 180 docker compose up -d --build --wait >/tmp/up.txt 2>&1; then
+    bad "stack did not become healthy. Last lines:"; tail -15 /tmp/up.txt | sed 's/^/        /'
+    echo "        Investigate with: docker compose ps ; docker compose logs <service>"
+    finish 2
+  fi
+  ok "all services up and healthy"
+  [[ $(http_code localhost/) == 200 ]] && curl -s localhost/ | grep -q "Shop is online" \
+    && ok "web serves the shop page on port 80" || bad "http://localhost/ does not serve the shop page"
+  [[ $(http_code localhost/api/readyz) == 200 ]] \
+    && ok "/api/readyz = 200 (web -> api -> db works)" || bad "/api/readyz is not 200 through the web server"
+
+  # Read the published ports from the compose config itself. ("docker compose port"
+  # prints ":0" and exits 0 for an unpublished port on some versions.)
+  local cfg; cfg=$(docker compose config --format json 2>/dev/null)
+  [[ $(jq '.services.api.ports // [] | length' <<<"$cfg") == 0 ]] \
+    && ok "api is not published to the host" || bad "api port is published to the host (only web should be public)"
+  [[ $(jq '.services.db.ports // [] | length' <<<"$cfg") == 0 ]] \
+    && ok "db is not published to the host" || bad "db port is published to the host"
+  local apiuser
+  apiuser=$(docker compose exec -T api id -u 2>/dev/null || echo "?")
+  [[ "$apiuser" != "0" ]] && ok "api runs as non-root" || bad "api runs as root"
+
+  step "Data survives a restart"
+  local marker="check-$RANDOM"
+  curl -s -X POST -H 'Content-Type: application/json' -d "{\"item\":\"$marker\"}" localhost/api/orders | grep -q "$marker" \
+    && ok "created order $marker" || bad "POST /api/orders failed"
+  docker compose down >/dev/null 2>&1
+  timeout 180 docker compose up -d --wait >/dev/null 2>&1
+  curl -s localhost/api/orders | grep -q "$marker" \
+    && ok "order still there after 'docker compose down' + 'up'" || bad "data lost after down/up (where does MariaDB keep its files?)"
+  local dbvol; dbvol=$(docker compose config --format json | jq -r '.services.db.volumes[]? | select(.target=="/var/lib/mysql") | .type')
+  [[ "$dbvol" == volume ]] && ok "MariaDB data is in a named volume" \
+    || warn "MariaDB data is '${dbvol:-not persisted}', not a named volume"
+
+  step "Resilience"
+  docker compose stop db >/dev/null 2>&1; sleep 3
+  local c; c=$(http_code localhost/api/readyz)
+  [[ $c == 503 || $c == 502 ]] && ok "with db stopped, /api/readyz reports failure ($c)" || warn "with db stopped, /api/readyz returned $c"
+  [[ $(http_code localhost/api/healthz) == 200 ]] && ok "api stays alive (liveness OK) while db is down" || warn "api /healthz failed while db was down"
+  docker compose start db >/dev/null 2>&1
+  timeout 120 docker compose up -d --wait >/dev/null 2>&1
+  [[ $(http_code localhost/api/readyz) == 200 ]] && ok "api recovers by itself after db is back" || bad "api did not recover after db came back"
+  finish 2
+}
+
+# ---------------------------------------------------------------------------
+phase3() {
+  step "Workflow file"
+  local wf
+  wf=$(ls .github/workflows/*.y*ml 2>/dev/null | head -1)
+  [[ -n "$wf" ]] && ok "workflow: $wf" || { bad "no workflow in .github/workflows/"; finish 3; }
+  grep -qi hadolint "$wf"  && ok "lints the Dockerfile"        || bad "no Dockerfile lint step"
+  grep -qi pytest "$wf"    && ok "runs unit tests"             || bad "no pytest step"
+  grep -qi trivy "$wf"     && ok "scans the image"             || bad "no Trivy scan"
+  grep -qiE 'exit-code:? *.?1|--exit-code 1' "$wf" && ok "scan can FAIL the pipeline" || bad "scan never fails the build (a gate that never closes is not a gate)"
+  grep -qiE 'severity.*CRITICAL' "$wf" && ok "severity threshold set" || warn "no severity threshold for the scan"
+  grep -q 'ghcr.io' "$wf"  && ok "pushes to GHCR"              || bad "no push to ghcr.io"
+  grep -q 'github.sha' "$wf" && ok "tags images with the commit SHA" || bad "image tag does not include github.sha"
+  grep -qE 'packages: *write' "$wf" && ok "explicit 'packages: write' permission" || bad "no explicit permissions block"
+  grep -qE "if:.*(refs/heads/main|github.event_name *!= *'pull_request')" "$wf" \
+    && ok "push only happens from main (not from pull requests)" || warn "is the image pushed from pull requests too?"
+  grep -iE 'password: *[^$ ]' "$wf" | grep -qv 'secrets\.' && bad "a literal password in the workflow (use secrets.*)"
+  grep -q 'cache' "$wf" && ok "uses build cache" || warn "no build cache (slow pipelines cost money and patience)"
+
+  step "Latest run on GitHub"
+  if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
+    local res
+    res=$(gh run list --branch main --limit 1 --json conclusion,displayTitle -q '.[0].conclusion + " | " + .[0].displayTitle' 2>/dev/null)
+    [[ "$res" == success* ]] && ok "last run on main: $res" || bad "last run on main: ${res:-none found}"
+  else
+    bad "gh is not logged in (run: gh auth login) - cannot verify the run on GitHub"
+  fi
+  [[ -f docs/ci-gate-proof.png || -f docs/ci-gate-proof.md ]] \
+    && ok "proof that the security gate blocks a bad image" || bad "docs/ci-gate-proof.(png|md) missing (see task 3.4)"
+  finish 3
+}
+
+case "${1:-}" in
+  1) phase1 ;; 2) phase2 ;; 3) phase3 ;;
+  *) echo "usage: bash check <phase>   (1 = Dockerfile, 2 = Compose, 3 = CI/CD)"; exit 2 ;;
+esac

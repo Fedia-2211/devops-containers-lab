@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shop</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 40px auto; padding: 0 16px; }
+    .status { padding: 8px 12px; border-radius: 6px; background: #eee; }
+    .ok { background: #d8f5d8; } .bad { background: #f8d7d7; }
+    li { padding: 4px 0; }
+    small { color: #666; }
+  </style>
+</head>
+<body>
+  <h1>Shop is online</h1>
+  <p class="status" id="status">Checking the API...</p>
+
+  <form id="form">
+    <input id="item" placeholder="New order, e.g. green tea" maxlength="64" required>
+    <button>Add order</button>
+  </form>
+
+  <h2>Orders</h2>
+  <ul id="orders"></ul>
+  <p><small id="version"></small></p>
+
+  <script>
+    // The page calls the API through the SAME origin: /api/...
+    // Your web server (Nginx) must forward /api/ to the orders-api service.
+    const api = (path, opts) => fetch('/api' + path, opts).then(r => {
+      if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+      return r.json();
+    });
+
+    async function refresh() {
+      const status = document.getElementById('status');
+      try {
+        await api('/readyz');
+        status.textContent = 'API and database are ready';
+        status.className = 'status ok';
+        const data = await api('/orders');
+        document.getElementById('orders').innerHTML =
+          data.orders.map(o => `<li>#${o.id} ${o.item.replace(/</g, '&lt;')}</li>`).join('');
+        const v = await api('/version');
+        document.getElementById('version').textContent =
+          `orders-api ${v.version} (commit ${v.commit}) served by ${v.hostname}`;
+      } catch (e) {
+        status.textContent = 'API problem: ' + e.message;
+        status.className = 'status bad';
+      }
+    }
+
+    document.getElementById('form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const input = document.getElementById('item');
+      await api('/orders', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({item: input.value}),
+      }).catch(e => alert('Could not create order: ' + e.message));
+      input.value = '';
+      refresh();
+    });
+
+    refresh();
+  </script>
+</body>
+</html>
