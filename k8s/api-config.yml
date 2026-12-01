@@ -1,0 +1,10 @@
+apiVersion: v1
+data:
+  DB_HOST: db
+  DB_NAME: appdb
+  DB_PORT: "3306"
+  LOG_LEVEL: INFO
+kind: ConfigMap
+metadata:
+  name: api-config
+  namespace: shop

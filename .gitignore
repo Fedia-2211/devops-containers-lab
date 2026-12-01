@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 .pytest_cache/
 tools/
+k8s/db-credentials.yml

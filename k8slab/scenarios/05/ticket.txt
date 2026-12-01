@@ -1,0 +1,4 @@
+Priority: P2   Reported by: platform team
+"We tuned the api's resources to save money." Since then the new api pods
+keep restarting, and 'kubectl logs' shows almost nothing. Old pods still serve.
+Find out what kills the pods and fix it properly.

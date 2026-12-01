@@ -1,0 +1,4 @@
+Priority: P2   Reported by: on-call alert
+"KubePodCrashLooping: a new orders-api pod restarted 6 times in 5 min."
+The team says they "only changed the start command a little".
+Find the cause and get a clean rollout.

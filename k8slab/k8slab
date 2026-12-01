@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# k8slab - Kubernetes incident trainer for the shop (namespace "shop").
+# Scenario files are base64-encoded so you are not spoiled by accident.
+# Run as the normal user (no sudo): it only uses kubectl.
+set -u
+DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+SCEN="$DIR/scenarios"
+STATE="$HOME/.k8slab"
+NS=shop
+R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; B=$'\e[1m'; N=$'\e[0m'
+
+die() { echo "${R}error:${N} $*" >&2; exit 1; }
+dec() { tr -d '\r\n' < "$1" | base64 -d; }
+meta() { tr -d '\r' < "$1/meta" | grep "^$2=" | cut -d= -f2-; }
+spath() {
+  local n; n=$(printf "%02d" "$((10#${1:-0}))" 2>/dev/null) || die "bad scenario number"
+  [[ -d "$SCEN/$n" ]] || die "no scenario $1 (try: k8slab list)"
+  echo "$SCEN/$n"
+}
+
+# Shared helpers, exported to the scenario scripts.
+export NS
+helpers='
+K() { kubectl -n "$NS" "$@"; }
+api_container() { K get deploy api -o jsonpath="{.spec.template.spec.containers[0].name}"; }
+api_selector() { K get deploy api -o json | jq -r ".spec.selector.matchLabels | to_entries | map(\"\(.key)=\(.value)\") | join(\",\")"; }
+e2e_ready() {   # 0 if the shop answers /api/readyz with 200 through svc/web
+  local port=18181 code=000
+  K port-forward svc/web "$port":80 >/dev/null 2>&1 & local pf=$!
+  for _ in $(seq 1 20); do
+    code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 "http://127.0.0.1:$port/api/readyz") && [[ $code != 000 ]] && break
+    sleep 0.5
+  done
+  kill $pf 2>/dev/null; wait $pf 2>/dev/null
+  echo "  shop /api/readyz -> $code"
+  [[ $code == 200 ]]
+}
+rollout_ok() {  # deployment fully rolled out and available
+  local d=$1 want upd av
+  want=$(K get deploy "$d" -o jsonpath="{.spec.replicas}")
+  upd=$(K get deploy "$d" -o jsonpath="{.status.updatedReplicas}")
+  av=$(K get deploy "$d" -o jsonpath="{.status.availableReplicas}")
+  [[ "${upd:-0}" == "$want" && "${av:-0}" == "$want" ]]
+}
+'
+run() { bash -c "$helpers"$'\n'"$(dec "$1")"; }
+
+health() {
+  echo "${B}Baseline health${N}"
+  local okk=1
+  for d in api web; do
+    kubectl -n $NS rollout status deploy/$d --timeout=5s >/dev/null 2>&1 && echo "  deploy/$d ok" || { echo "  ${R}deploy/$d not healthy${N}"; okk=0; }
+  done
+  [[ "$(kubectl -n $NS get sts db -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" == 1 ]] && echo "  sts/db ok" || { echo "  ${R}sts/db not ready${N}"; okk=0; }
+  bash -c "$helpers"$'\n''e2e_ready' || okk=0
+  (( okk )) && echo "${G}healthy - you can start a scenario${N}" || { echo "${R}NOT healthy: fix the shop first (kubectl apply -f k8s/), then start a scenario${N}"; return 1; }
+}
+
+case "${1:-}" in
+  list)
+    printf "%-4s %s\n" "#" "TICKET"
+    for d in "$SCEN"/*/; do
+      n=$(basename "$d"); st=""
+      [[ -f "$STATE/$n.solved" ]] && st=" ${G}(solved)${N}"
+      [[ -f "$STATE/$n.start" && ! -f "$STATE/$n.solved" ]] && st=" ${Y}(open)${N}"
+      printf "%-4s %s%s\n" "$((10#$n))" "$(meta "$d" TITLE)" "$st"
+    done ;;
+  health) health ;;
+  break)
+    d=$(spath "${2:-}"); n=$(basename "$d")
+    health >/dev/null 2>&1 || die "the shop is not healthy right now. Run 'k8slab health' and fix it first."
+    echo "Injecting incident... (up to 2 minutes)"
+    run "$d/break.b64" >/dev/null 2>&1
+    mkdir -p "$STATE"; date +%s > "$STATE/$n.start"; rm -f "$STATE/$n.solved"
+    echo; echo "${B}=== INCIDENT TICKET K8S-$n ===${N}"; tr -d '\r' < "$d/ticket.txt"; echo
+    echo "When you think it is fixed: k8slab check $((10#$n))" ;;
+  ticket)
+    d=$(spath "${2:-}"); echo "${B}=== INCIDENT TICKET K8S-$(basename "$d") ===${N}"; tr -d '\r' < "$d/ticket.txt" ;;
+  check)
+    d=$(spath "${2:-}"); n=$(basename "$d")
+    if out=$(run "$d/check.b64" 2>&1); then
+      echo "$out"; echo "${G}${B}RESOLVED${N}"
+      mkdir -p "$STATE"
+      [[ -f "$STATE/$n.start" ]] && echo "Time to resolve: $(( ($(date +%s) - $(cat "$STATE/$n.start")) / 60 )) min"
+      touch "$STATE/$n.solved"
+      echo "Now: make sure 'kubectl apply -f k8s/' would NOT bring the bug back, then write postmortems/k8s-$n.md"
+    else
+      echo "$out"; echo "${R}${B}NOT RESOLVED${N}"; exit 1
+    fi ;;
+  hint)
+    d=$(spath "${2:-}"); lvl="${3:-1}"; [[ $lvl == 1 || $lvl == 2 ]] || die "hint level is 1 or 2"
+    [[ $lvl == 2 ]] && echo "${Y}(level 2 is a strong hint)${N}"; dec "$d/hint$lvl.b64"; echo ;;
+  solution)
+    d=$(spath "${2:-}")
+    read -r -p "Show the full solution? Try 'k8slab hint ${2} 2' first. Type yes: " a
+    [[ $a == yes ]] && { dec "$d/solution.b64"; echo; } ;;
+  *)
+    cat <<EOF
+${B}k8slab${N} - Kubernetes incident trainer (namespace: $NS)
+  k8slab health          is the shop healthy? (must be, before a break)
+  k8slab list            scenarios and status
+  k8slab break N         inject incident N and show the ticket
+  k8slab ticket N        show the ticket again
+  k8slab check N         verify your fix
+  k8slab hint N [1|2]    hints
+  k8slab solution N      last resort
+EOF
+    ;;
+esac

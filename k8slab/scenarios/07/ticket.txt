@@ -1,0 +1,4 @@
+Priority: P1   Reported by: customers
+The shop shows "API problem". The database pod has been "Pending" for
+a while. The infra team "added a rule so the database only runs on fast
+disks" during maintenance.

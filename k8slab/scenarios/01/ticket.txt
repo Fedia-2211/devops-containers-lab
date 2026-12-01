@@ -1,0 +1,5 @@
+Priority: P2   Reported by: CI/CD bot
+"Deployment api: rollout of 2.0.0-hotfix timed out after 10 minutes."
+A developer deployed the hotfix by hand from their laptop. Customers
+still see the shop, but the release is stuck. Get the cluster back to a
+clean, fully rolled-out state.

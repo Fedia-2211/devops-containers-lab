@@ -1,0 +1,5 @@
+Priority: P1   Reported by: monitoring + customers
+"orders-api: 0 of N pods ready." The shop shows "API problem".
+This morning someone said they "updated the database hostname in the
+config to match the new naming standard", and then the nodes were
+restarted for patching.

@@ -198,7 +198,12 @@ phase3() {
   finish 3
 }
 
+# Phases 4-6 live in checks/k8s.sh
+# shellcheck source=checks/k8s.sh
+source "$(dirname "$0")/checks/k8s.sh"
+
 case "${1:-}" in
   1) phase1 ;; 2) phase2 ;; 3) phase3 ;;
-  *) echo "usage: bash check <phase>   (1 = Dockerfile, 2 = Compose, 3 = CI/CD)"; exit 2 ;;
+  4) phase4 ;; 5) phase5 ;; 6) phase6 ;;
+  *) echo "usage: bash check <phase>   (1 Dockerfile, 2 Compose, 3 CI/CD, 4 Kubernetes, 5 K8s incidents, 6 Cloud+GitOps)"; exit 2 ;;
 esac

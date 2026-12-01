@@ -1,0 +1,4 @@
+Priority: P1   Reported by: customers
+The shop page loads, but the status box is red: "API problem: 502 ...".
+All api pods are Running and Ready. Nobody deployed a new image.
+Someone did "clean up the labels" yesterday.

@@ -1,0 +1,6 @@
+Priority: P1   Reported by: security + customers
+Security rotated the database password in the Kubernetes Secret this
+morning, as required by the new policy. Since the api pods restarted,
+the shop shows "API problem". Security insists: "the new password is
+correct, we put it in the Secret". Restore service AND keep the rotation
+if you can.
