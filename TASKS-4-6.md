@@ -1,4 +1,4 @@
-## Phase 4: Kubernetes (2-3 weeks, December)
+## Phase 4: Kubernetes 
 
 Same shop, now in Kubernetes. You write every manifest in `k8s/`. This is also CKA practice:
 use `kubectl create ... --dry-run=client -o yaml` to generate a starting point, then edit it.
@@ -66,7 +66,7 @@ Write in `NOTES.md` which option you used and **why** the image must be "loaded"
 
 ---
 
-## Phase 5: Kubernetes incidents (1-2 weeks, December)
+## Phase 5: Kubernetes incidents 
 
 Same rules as the first incident lab: you only get a ticket.
 
@@ -85,7 +85,7 @@ bash k8slab/k8slab break 1
 
 ---
 
-## Phase 6: Cloud + GitOps on AWS (March-April 2027, before your credits end)
+## Phase 6: Cloud + GitOps on AWS 
 
 The same app on real cloud infrastructure, deployed by Git commits. Your AWS free plan
 ends about 6 months after you opened the account, so this phase has a deadline.
